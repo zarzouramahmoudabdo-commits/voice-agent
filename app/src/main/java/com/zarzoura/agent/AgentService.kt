@@ -43,7 +43,24 @@ class AgentService : AccessibilityService() {
     Toast.makeText(this, s, Toast.LENGTH_LONG).show(); tts?.speak(s, TextToSpeech.QUEUE_FLUSH, null, "s")
   } }
 
+  private val alias = mapOf("واتساب" to "WhatsApp", "الواتساب" to "WhatsApp", "واتس" to "WhatsApp", "يوتيوب" to "YouTube", "اليوتيوب" to "YouTube",
+    "فيسبوك" to "Facebook", "الفيسبوك" to "Facebook", "فيس بوك" to "Facebook", "الفيس" to "Facebook", "كروم" to "Chrome", "جوجل كروم" to "Chrome",
+    "انستجرام" to "Instagram", "الانستجرام" to "Instagram", "تليجرام" to "Telegram", "تيك توك" to "TikTok", "ببجي" to "PUBG", "بابجي" to "PUBG")
+
+  private fun quick(goal: String): Boolean {
+    if (running) return false
+    val g = goal.trim().trimEnd('.', '!', '؟')
+    if (g == "ارجع" || g == "رجوع") return performGlobalAction(GLOBAL_ACTION_BACK)
+    if (g == "الرئيسية" || g == "روح للرئيسية") return performGlobalAction(GLOBAL_ACTION_HOME)
+    val name = Regex("^(افتح|إفتح)(لي)? (تطبيق |برنامج )?(.+)$").find(g)?.groupValues?.get(4) ?: return false
+    val exact = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+      .any { it.loadLabel(packageManager).toString().equals(name, true) }
+    val target = alias[name] ?: if (exact) name else return false
+    return open(target)
+  }
+
   fun start(goal: String) {
+    if (quick(goal)) return
     if (running || worker?.isAlive == true) return say("ثانية، لسه بقفل الأمر اللي قبله")
     running = true; paint()
     worker = Thread {
@@ -91,7 +108,7 @@ class AgentService : AccessibilityService() {
         override fun onResults(b: Bundle?) {
           val t = first(b)
           if (running && stopWord.containsMatchIn(t)) stopTask() else if (t.isNotBlank()) buffer.append(t).append(' ')
-          hold(2500); again(100)
+          hold(1800); again(100)
         }
         override fun onPartialResults(b: Bundle?) { val t = first(b); if (t.isNotBlank()) ui.removeCallbacks(flush); if (running && stopWord.containsMatchIn(t)) stopTask() }
         override fun onError(e: Int) {
@@ -188,9 +205,10 @@ class AgentService : AccessibilityService() {
 
   private fun loop(goal: String) {
     val history = mutableListOf<String>()
+    var pause = 100L
     repeat(20) {
       if (!running) return say("وقفت")
-      Thread.sleep(2500)
+      Thread.sleep(pause)
       val nodes = mutableListOf<AccessibilityNodeInfo>()
       val root = rootInActiveWindow
       if (root != null && blockedApp(root.packageName?.toString().orEmpty())) return say("ده تطبيق مالي، مش هقرا الشاشة ولا ألمسه")
@@ -237,6 +255,7 @@ $screen""")
         "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
         else -> ok = false
       }
+      pause = if (act == "open" || act == "search") 1600L else 800L
       history.add("$act ${n?.let { label(it).take(30) } ?: ""} $text ok=$ok")
       if (ok && a.optBoolean("last") && goal.trim().split(" ").size <= 3) return say(a.optString("say").ifBlank { "تم" })
       if (act != "scroll" && history.size >= 3 && history.takeLast(3).distinct().size == 1) return say("وقفت عشان بكرر نفس الخطوة")
@@ -272,7 +291,7 @@ $screen""")
     var last: Exception? = null
     for ((i, m) in models.withIndex()) {
       if (!running) break
-      try { return request(prompt, m) } catch (e: Exception) { last = e; Thread.sleep(2000L * (i + 1)) }
+      try { return request(prompt, m) } catch (e: Exception) { last = e; Thread.sleep(800L * (i + 1)) }
     }
     throw last ?: Exception("اتوقف")
   }
