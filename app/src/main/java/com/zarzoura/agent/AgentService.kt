@@ -30,6 +30,7 @@ class AgentService : AccessibilityService() {
   private var sr: SpeechRecognizer? = null
   private var bubble: TextView? = null
   var listening = false
+    private set
   private val relisten: Runnable = Runnable { listen() }
   private val stopWord = Regex("(وقف|أوقف|اوقف|إيقاف|ايقاف|استنى|كفاية)")
   override fun onServiceConnected() { instance = this; tts = TextToSpeech(this) {}; addBubble() }
