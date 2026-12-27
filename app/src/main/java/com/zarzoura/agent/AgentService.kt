@@ -64,7 +64,9 @@ class AgentService : AccessibilityService() {
         "$i ${if (n.isEditable) "[input]" else if (n.isScrollable) "[scroll]" else if (n.isClickable) "[btn]" else ""} ${label(n).take(80)}"
       }.joinToString("\n")
       val a = ask("""You control an Android phone. User goal (Egyptian Arabic): $goal
-Reply with ONE JSON action: {"action":"open|search|tap|type|scroll|back|home|done","id":0,"text":"","say":""}
+Reply with ONE JSON action: {"action":"open|search|tap|type|scroll|back|home|done","id":0,"text":"","say":"","last":false}
+FIRST check the screen and previous actions: if the goal is already achieved, reply done now. Do ONLY what was asked, nothing extra.
+Set "last":true (with a short say) when this single action completes the whole goal, e.g. opening the requested app or chat.
 open: text = one name copied EXACTLY from Installed apps (user may say it in Arabic, e.g. بابجي = PUBG).
 Installed apps: ${appNames()}
  search: text = web query. tap/scroll: id. type: id and text (also submits).
@@ -97,6 +99,8 @@ $screen""")
         else -> ok = false
       }
       history.add("$act ${n?.let { label(it).take(30) } ?: ""} $text ok=$ok")
+      if (ok && a.optBoolean("last")) return say(a.optString("say").ifBlank { "تم" })
+      if (act != "scroll" && history.size >= 3 && history.takeLast(3).distinct().size == 1) return say("وقفت عشان بكرر نفس الخطوة")
     }
     say("وصلت لأقصى عدد خطوات")
   }
