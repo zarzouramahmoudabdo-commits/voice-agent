@@ -7,7 +7,7 @@
     <action android:name="android.intent.action.MAIN"/>
     <category android:name="android.intent.category.LAUNCHER"/>
   </intent></queries>
-  <application android:label="مساعدي" android:icon="@mipmap/ic_launcher" android:allowBackup="false">
+  <application android:label="مساعدي" android:icon="@mipmap/ic_launcher" android:allowBackup="false" android:theme="@android:style/Theme.DeviceDefault.Light.NoActionBar">
     <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop">
       <intent-filter>
         <action android:name="android.intent.action.MAIN"/>
