@@ -157,13 +157,22 @@ class AgentService : AccessibilityService() {
     for (i in 0 until n.childCount) collect(n.getChild(i), out)
   }
 
+  private val bankWords = Regex("(?i)(bank|بنك|مصرف|insta ?pay|انستا ?باي|إنستا ?باي|pay|cash|كاش|wallet|محفظ|فودافون|vodafone|fawry|فوري|telda|تيلدا|valu|khazna|خزنة|meeza|ميزة|\bcib\b|\bnbe\b|\bqnb\b|الأهلي|binance)")
+  private fun blocked(name: String) = bankWords.containsMatchIn(name)
+  private fun blockedApp(pkg: String): Boolean {
+    val label = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (e: Exception) { "" }
+    return blocked("$pkg $label")
+  }
+
   private fun loop(goal: String) {
     val history = mutableListOf<String>()
     repeat(20) {
       if (!running) return say("وقفت")
       Thread.sleep(2500)
       val nodes = mutableListOf<AccessibilityNodeInfo>()
-      collect(rootInActiveWindow, nodes)
+      val root = rootInActiveWindow
+      if (root != null && blockedApp(root.packageName?.toString().orEmpty())) return say("ده تطبيق مالي، مش هقرا الشاشة ولا ألمسه")
+      collect(root, nodes)
       val screen = nodes.mapIndexed { i, n ->
         "$i ${if (n.isEditable) "[input]" else if (n.isScrollable) "[scroll]" else if (n.isClickable) "[btn]" else ""} ${label(n).take(80)}"
       }.joinToString("\n")
@@ -185,7 +194,7 @@ $screen""")
       var ok = true
       when (act) {
         "done" -> return say(a.optString("say", "تم"))
-        "open" -> ok = open(text)
+        "open" -> if (blocked(text)) return say("مش بفتح التطبيقات المالية") else ok = open(text)
         "search" -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.google.com/search?q=" + Uri.encode(text))).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         "tap" -> if (n == null) ok = false else {
           if (risky.containsMatchIn(label(n))) return say("الخطوة دي حساسة، اضغطها بنفسك")
@@ -219,12 +228,14 @@ $screen""")
   }
 
   private fun appNames() = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
+    .filterNot { blocked("${it.activityInfo.packageName} ${it.loadLabel(packageManager)}") }
     .joinToString(", ") { it.loadLabel(packageManager).toString() }
 
   private fun open(name: String): Boolean {
     val apps = packageManager.queryIntentActivities(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0)
     val hit = apps.firstOrNull { it.loadLabel(packageManager).toString().equals(name, true) }
       ?: apps.firstOrNull { it.loadLabel(packageManager).toString().contains(name, true) } ?: return false
+    if (blockedApp(hit.activityInfo.packageName)) return false
     startActivity(packageManager.getLaunchIntentForPackage(hit.activityInfo.packageName)!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     return true
   }
