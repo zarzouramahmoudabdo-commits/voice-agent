@@ -1,5 +1,11 @@
 package com.zarzoura.agent
 import android.accessibilityservice.*
+import android.app.*
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.graphics.drawable.GradientDrawable
+import android.media.AudioManager
+import android.speech.*
 import android.content.Intent
 import android.graphics.*
 import android.net.Uri
@@ -20,27 +26,124 @@ class AgentService : AccessibilityService() {
   private var stop: Button? = null
   private val risky = Regex("(?i)(buy|pay|purchase|delete|send|EGP|ج\\.م|\\$|شراء|اشتر|دفع|حذف|امسح|إرسال|ارسال|تحويل)")
 
-  override fun onServiceConnected() { instance = this; tts = TextToSpeech(this) {} }
-  override fun onDestroy() { instance = null; running = false; tts?.shutdown(); super.onDestroy() }
+  private var worker: Thread? = null
+  private var sr: SpeechRecognizer? = null
+  private var bubble: TextView? = null
+  var listening = false
+  private val relisten: Runnable = Runnable { listen() }
+  private val stopWord = Regex("(وقف|أوقف|اوقف|إيقاف|ايقاف|استنى|كفاية)")
+  override fun onServiceConnected() { instance = this; tts = TextToSpeech(this) {}; addBubble() }
+  override fun onDestroy() { instance = null; running = false; listening = false; ui.removeCallbacks(relisten); sr?.destroy(); bubble?.let { getSystemService(WindowManager::class.java).removeView(it) }; tts?.shutdown(); super.onDestroy() }
   override fun onAccessibilityEvent(e: AccessibilityEvent?) {}
   override fun onInterrupt() { running = false }
 
   private fun say(s: String) { ui.post {
+    if (listening) { sr?.cancel(); again(1500) }
     Toast.makeText(this, s, Toast.LENGTH_LONG).show(); tts?.speak(s, TextToSpeech.QUEUE_FLUSH, null, "s")
   } }
 
   fun start(goal: String) {
-    if (running) return say("لسه بنفذ الأمر اللي قبله، اضغط إيقاف")
-    running = true
-    val wm = getSystemService(WindowManager::class.java)
-    stop = Button(this).apply { text = "⛔ إيقاف"; setOnClickListener { running = false; visibility = View.GONE } }
-    wm.addView(stop, WindowManager.LayoutParams(-2, -2, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.END; y = 120 })
-    Thread {
-      try { loop(goal) } catch (e: Exception) { say("حصل خطأ: ${e.message}") }
+    if (running || worker?.isAlive == true) return say("ثانية، لسه بقفل الأمر اللي قبله")
+    running = true; paint()
+    worker = Thread {
+      try { loop(goal) } catch (e: Exception) { say(if (running) "حصل خطأ: ${e.message}" else "وقفت") }
       running = false
-      ui.post { stop?.let { wm.removeView(it) }; stop = null }
-    }.start()
+      ui.post { paint() }
+    }.also { it.start() }
+  }
+
+  fun stopTask() { if (running) { running = false; paint(); say("وقفت") } }
+
+  fun setListening(on: Boolean) {
+    if (on && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED)
+      return say("افتح التطبيق واسمح بالميكروفون")
+    listening = on
+    ui.removeCallbacks(relisten)
+    if (on) {
+      try {
+        getSystemService(NotificationManager::class.java)
+          .createNotificationChannel(NotificationChannel("l", "الاستماع", NotificationManager.IMPORTANCE_LOW))
+        startForeground(5, Notification.Builder(this, "l").setSmallIcon(R.drawable.fg).setContentTitle("مساعدي بيسمعك").build(),
+          ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+      } catch (e: Exception) {}
+      listen()
+    } else { sr?.destroy(); sr = null; stopForeground(STOP_FOREGROUND_REMOVE) }
+    paint()
+  }
+
+  private fun again(ms: Long) { ui.removeCallbacks(relisten); if (listening) ui.postDelayed(relisten, ms) }
+
+  private fun listen() {
+    if (!listening) return
+    if (tts?.isSpeaking == true) return again(600)
+    sr?.destroy()
+    // كتم صوت صفارة المايك لو مفيش حاجة شغالة
+    val am = getSystemService(AudioManager::class.java)
+    if (!am.isMusicActive) {
+      am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_MUTE, 0)
+      ui.postDelayed({ am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_UNMUTE, 0) }, 700)
+    }
+    sr = SpeechRecognizer.createSpeechRecognizer(this).apply {
+      setRecognitionListener(object : RecognitionListener {
+        private fun first(b: Bundle?) = b?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty()
+        override fun onResults(b: Bundle?) { heard(first(b)); again(300) }
+        override fun onPartialResults(b: Bundle?) { if (running && stopWord.containsMatchIn(first(b))) stopTask() }
+        override fun onError(e: Int) {
+          if (e == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { setListening(false); say("المايك مش مسموح") }
+          else again(if (e == SpeechRecognizer.ERROR_NO_MATCH || e == SpeechRecognizer.ERROR_SPEECH_TIMEOUT) 300 else 2000)
+        }
+        override fun onReadyForSpeech(p: Bundle?) {}
+        override fun onBeginningOfSpeech() {}
+        override fun onRmsChanged(r: Float) {}
+        override fun onBufferReceived(b: ByteArray?) {}
+        override fun onEndOfSpeech() {}
+        override fun onEvent(t: Int, p: Bundle?) {}
+      })
+      startListening(Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ar-EG")
+        .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true))
+    }
+  }
+
+  private fun heard(t: String) {
+    val c = t.trim()
+    when {
+      c.isEmpty() -> {}
+      running && stopWord.containsMatchIn(c) -> stopTask()
+      c.contains("اقفل المايك") || c.contains("اقفل الميكروفون") -> { setListening(false); say("قفلت المايك") }
+      running || stopWord.matches(c) -> {}
+      else -> { Toast.makeText(this, c, Toast.LENGTH_SHORT).show(); start(c) }
+    }
+  }
+
+  private fun paint() {
+    val b = bubble ?: return
+    b.text = if (running) "■" else "🎤"
+    (b.background as GradientDrawable).setColor(Color.parseColor(if (running) "#E5484D" else if (listening) "#12A594" else "#5B3DF5"))
+  }
+
+  private fun addBubble() {
+    val wm = getSystemService(WindowManager::class.java)
+    val size = (60 * resources.displayMetrics.density).toInt()
+    val lp = WindowManager.LayoutParams(size, size, WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+      WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT).apply { gravity = Gravity.TOP or Gravity.LEFT; x = 20; y = 500 }
+    val b = TextView(this).apply {
+      textSize = 24f; gravity = Gravity.CENTER; setTextColor(Color.WHITE)
+      background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    }
+    var sx = 0f; var sy = 0f; var ox = 0; var oy = 0; var moved = false
+    b.setOnTouchListener { _, e ->
+      val dx = e.rawX - sx; val dy = e.rawY - sy
+      when (e.action) {
+        MotionEvent.ACTION_DOWN -> { sx = e.rawX; sy = e.rawY; ox = lp.x; oy = lp.y; moved = false }
+        MotionEvent.ACTION_MOVE -> if (moved || Math.abs(dx) + Math.abs(dy) > 25) {
+          moved = true; lp.x = ox + dx.toInt(); lp.y = oy + dy.toInt(); wm.updateViewLayout(b, lp) }
+        MotionEvent.ACTION_UP -> if (!moved) { if (running) stopTask() else setListening(!listening) }
+      }
+      true
+    }
+    bubble = b; wm.addView(b, lp); paint()
   }
 
   private fun label(n: AccessibilityNodeInfo): String =
